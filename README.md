@@ -14,6 +14,14 @@ There are two builds of one source, and one stick carries both:
 
 On each machine the model writes that machine's code.
 
+## Download
+
+Each [release](https://github.com/mbilling/fumeos/releases) has two ready stick images, built and tested
+from this source by `.github/workflows/release.yml`: `fumeos-pc-x86_64.img.gz` for PCs and
+`fumeos-arm64.img.gz` for 64-bit ARM machines with UEFI firmware. Write one to a USB stick (balenaEtcher
+reads `.img.gz` directly) and boot it. They start empty: paste your Anthropic API key on first boot.
+`make release` builds the same images locally.
+
 ## Run it
 
     make run         # boot the USB image on a virtual PC; paste a key, pick a model, talk

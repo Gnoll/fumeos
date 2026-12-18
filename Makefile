@@ -45,7 +45,17 @@ test-arm: box     ## the same, for the ARM build in an ARM virtual machine
 test-live: box    ## boot the real image against api.anthropic.com with a bogus key
 	$(BOX) python3 test/run.py live
 
+# Downloadable sticks, made new from the source: no key, apps or documents can be on them.
+release: build/BOOTX64.EFI build/BOOTAA64.EFI   ## build/release: a PC stick and an ARM stick, gzipped, with checksums
+	@mkdir -p build/release
+	@rm -f build/release/fumeos-*.img build/release/fumeos-*.img.gz build/release/SHA256SUMS
+	@python3 tools/mkusb.py build/BOOTX64.EFI build/release/fumeos-pc-x86_64.img
+	@python3 tools/mkusb.py - build/release/fumeos-arm64.img build/BOOTAA64.EFI
+	@gzip -9n build/release/fumeos-pc-x86_64.img build/release/fumeos-arm64.img
+	@cd build/release && sha256sum fumeos-*.img.gz > SHA256SUMS 2>/dev/null || shasum -a 256 fumeos-*.img.gz > SHA256SUMS
+	@ls -l build/release
+
 clean:            ## also deletes the stick image, with its key, apps and documents
 	rm -rf build
 
-.PHONY: usb box run run-arm test test-arm test-live clean
+.PHONY: usb box run run-arm test test-arm test-live release clean

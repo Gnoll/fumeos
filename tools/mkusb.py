@@ -2,7 +2,8 @@
 """Write a bootable USB stick image: GPT, one FAT32 EFI system partition.
 The same stick boots both builds: PCs load EFI/BOOT/BOOTX64.EFI, 64-bit ARM machines BOOTAA64.EFI.
 If the image already exists, only fumeos itself is replaced: the key, apps and documents stay.
-usage: mkusb.py BOOTX64.EFI out.img [BOOTAA64.EFI] [path-on-stick=local-file ...]   (extra files: new images only)"""
+usage: mkusb.py BOOTX64.EFI out.img [BOOTAA64.EFI] [path-on-stick=local-file ...]   (extra files: new images only)
+       BOOTX64.EFI may be - for a stick with the ARM build alone."""
 import os, struct, sys, uuid, zlib
 
 SEC, DISK, START = 512, 131072, 2048              # 64 MiB stick, 1 MiB alignment
@@ -72,7 +73,7 @@ def save(img):                                    # whole or not at all
     with open(tmp, 'wb') as f: f.write(img); f.flush(); os.fsync(f.fileno())
     os.replace(tmp, sys.argv[2])
 
-builds = {'BOOTX64.EFI': sys.argv[1]}
+builds = {'BOOTX64.EFI': sys.argv[1]} if sys.argv[1] != '-' else {}
 if sys.argv[3:] and '=' not in sys.argv[3]: builds['BOOTAA64.EFI'] = sys.argv.pop(3)
 
 if os.path.exists(sys.argv[2]) and not sys.argv[3:]:
