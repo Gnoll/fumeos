@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>fumeos</title>
+<!-- The machine's screen (noVNC) with its speaker. tools/boot.sh serves this next to noVNC. -->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden }
+  iframe { border: 0; width: 100%; height: 100% }
+  button { position: fixed; top: 10px; right: 10px; z-index: 1; font: 15px system-ui, sans-serif;
+           padding: 6px 14px; border-radius: 8px; border: 1px solid #777; background: #333; color: #fff; cursor: pointer; opacity: .9 }
+  button:hover { opacity: 1 }
+</style>
+<button id="snd" title="The PC speaker of the virtual machine">&#128264; sound starts with your first key</button>
+<iframe id="vnc" allow="clipboard-read; clipboard-write"></iframe>
+<script>
+const RATE = 22050                                         // as tools/boot.sh asks QEMU for: s16, mono
+const vnc = document.getElementById('vnc'), btn = document.getElementById('snd')
+vnc.src = 'vnc.html?autoconnect=1&resize=scale&path=' + encodeURIComponent('websockify?token=vnc') + location.hash
+vnc.addEventListener('load', () => {
+  vnc.focus()
+  // Browsers play sound only after a key or click on the page: the first one inside the screen starts it
+  const first = () => { if (!ws && localStorage.getItem('fumeos-sound') !== 'off') on() }
+  for (const t of ['keydown', 'pointerdown']) vnc.contentWindow.addEventListener(t, first, { capture: true, once: true })
+})
+
+let ctx = null, gain = null, ws = null, next = 0
+function play(data) {
+  const s = new Int16Array(data), b = ctx.createBuffer(1, s.length, RATE), d = b.getChannelData(0)
+  for (let i = 0; i < s.length; i++) d[i] = s[i] / 32768
+  const src = ctx.createBufferSource(); src.buffer = b; src.connect(gain)
+  const now = ctx.currentTime
+  if (next < now + 0.02 || next > now + 0.5) next = now + 0.08 // start, or catch up after a stall
+  src.start(next); next += b.duration
+}
+function on() {
+  if (!ctx) {                                              // the PC speaker is a full-scale square wave: quieter
+    ctx = new AudioContext(); gain = ctx.createGain(); gain.gain.value = 0.3; gain.connect(ctx.destination)
+  }
+  ctx.resume()
+  const odd = []                                           // keep whole samples across messages
+  ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/websockify?token=snd', ['binary'])
+  ws.binaryType = 'arraybuffer'
+  ws.onmessage = e => {
+    let u = new Uint8Array(e.data)
+    if (odd.length) { const j = new Uint8Array(u.length + 1); j[0] = odd.pop(); j.set(u, 1); u = j }
+    if (u.length & 1) { odd.push(u[u.length - 1]); u = u.subarray(0, u.length - 1) }
+    if (u.length) play(u.slice().buffer)
+  }
+  ws.onclose = () => { if (ws) { ws = null; btn.textContent = '\u{1F507} sound off: reconnect' } }
+  btn.textContent = '\u{1F50A} sound on'
+}
+function off() { const w = ws; ws = null; w && w.close(); btn.textContent = '\u{1F507} sound off' }
+btn.onclick = () => { if (ws) off(); else on(); localStorage.setItem('fumeos-sound', ws ? 'on' : 'off'); vnc.focus() }
+</script>
