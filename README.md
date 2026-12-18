@@ -105,3 +105,7 @@ TLS is built in because stock OVMF firmware offers no ECDHE cipher suites, and t
 - Conversations live in memory only; kept apps and documents survive a reboot.
 - `make usb` and `make run` update fumeos inside `build/fumeos.img` and keep the key, apps and documents.
   `make clean` deletes the image with everything on it.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
