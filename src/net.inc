@@ -29,9 +29,17 @@ net_init:                       ; CF on failure
   bs CreateEvent,0,0,0,0,@evc
   bs CreateEvent,0,0,0,0,@evio
   bs CreateEvent,0x80000000,0,0,0,@evt
+  bs CreateEvent,0,0,0,0,@evd1      ; for the older DHCP switch
+  bs CreateEvent,0,0,0,0,@evd2
+  bs CreateEvent,0,0,0,0,@evd3      ; for our own DHCP
   rdtsc
   mov [lport],ax
-  print `network: `
+  print `network:\n`
+  lea rdi,[d_cfg2]              ; what each way in answered: nothing tried yet
+  mov rax,-1
+  mov ecx,D_COUNT
+  rep stosq
+  mov qword [ustatic],0
   call find_tcp
   test rax,rax
   jz .have
@@ -55,40 +63,196 @@ net_init:                       ; CF on failure
   jmp .fail
 
 .have:
-  mov r12d,300                  ; 30 s
+  call net_cards                ; say what the firmware offers, one line per card
+  mov r12d,300                  ; 30 s on the cards there are
+  mov byte [nround],0
+  mov qword [nsaved],0
+  lea rsi,[p_net]               ; an address typed in on an earlier boot?
+  lea rdi,[netline]
+  mov ecx,63
+  call fread
+  jc .round
+  lea rdi,[netline]
+  mov byte [rdi+rax],0
+  mov rsi,rdi
+  call parse_net
+  jc .round
+  mov qword [nsaved],1
+  mov r12d,50                   ; then DHCP gets 5 s, in case this is another network
+  mov byte [nround],1
+.round:
+  mov dword [ntick],0
 .poll:
   xor ebx,ebx
 .nic:
   mov rax,[hbuf]
   mov r13,[rax+rbx*8]
+%ifdef NOCFG2
+  jmp .old
+%endif
   bs HandleProtocol,r13,@g_ip4cfg,@ipcfg
+  mov [d_cfg2],rax
   test rax,rax
-  jnz .next
+  jnz .old
   mov qword [ipsz],1024
   proto IpGetData,[ipcfg],0,@ipsz,@ipinfo
+  mov [d_cfg2get],rax
   test rax,rax
-  jnz .dhcp
+  jnz .kick
   cmp dword [ipinfo+104],0
   jne .up
-.dhcp:
-  cmp r12d,300                  ; first pass: no address yet, so (re)start DHCP
-  jne .next
+.kick:
+  cmp dword [ntick],0           ; first pass of a round: no address yet, so (re)start DHCP
+  jne .cfgonly
   mov dword [policy],0
   proto IpSetData,[ipcfg],1,4,@policy
   mov dword [policy],1
   proto IpSetData,[ipcfg],1,4,@policy
+  mov [d_cfg2set],rax
+.cfgonly:
+  cmp qword [d_cfg2get],0       ; the newer service answers: leave it to work
+  je .next
+.old:
+  call net_default              ; older firmware (Apple's): the other ways in
+  jnc .upd
 .next:
   inc rbx
   cmp rbx,[nh]
   jb .nic
   bs Stall,100000
+  inc dword [ntick]
+  mov eax,[ntick]               ; once a second: how long it has been
+  xor edx,edx
+  mov ecx,10
+  div ecx
+  test edx,edx
+  jnz .quiet
+  push rax
+  print `\r  waiting for an address (DHCP): `
+  pop rax
+  call putdec
+  print ` s `
+  call flush
+.quiet:
   dec r12d
   jnz .poll
-  print `no address from DHCP; is the cable in?\n`
+  print `\n`
+  cmp byte [nround],0
+  jne .gaveup
+  mov byte [nround],1           ; wake every driver: an adapter the firmware skipped may answer
+  print `  no address yet; starting every network driver and trying again\n`
+  bs LocateHandleBuffer,0,0,0,@nh,@hbuf
+  test rax,rax
+  jnz .gaveup
+  xor ebx,ebx
+.wake:
+  mov rax,[hbuf]
+  mov rsi,[rax+rbx*8]
+  bs ConnectController,rsi,0,0,1
+  inc rbx
+  cmp rbx,[nh]
+  jb .wake
+  call find_tcp
+  test rax,rax
+  jnz .gaveup
+  call net_cards
+  mov r12d,200                  ; 20 s more
+  jmp .round
+.gaveup:
+  cmp qword [nsaved],0
+  je .report
+  print `  using the address saved in \\fumeos.net\n`
+  jmp .manual
+.report:
+  print `  no address from DHCP on any card. Now:\n`
+  call net_cards
+  print `  Ip4Config2 `
+  mov rax,[d_cfg2]
+  call putst
+  print ` read `
+  mov rax,[d_cfg2get]
+  call putst
+  print ` set `
+  mov rax,[d_cfg2set]
+  call putst
+  print `; Ip4Config `
+  mov rax,[d_old]
+  call putst
+  print ` start `
+  mov rax,[d_oldst]
+  call putst
+  print ` read `
+  mov rax,[d_oldget]
+  call putst
+  print ` stop `
+  mov rax,[d_oldstop]
+  call putst
+  print `\n  DHCP4 `
+  mov rax,[d_dhsb]
+  call putst
+  print ` configure `
+  mov rax,[d_dhcfg]
+  call putst
+  print ` start `
+  mov rax,[d_dhst]
+  call putst
+  print ` state `
+  mov rax,[d_dhstate]
+  call putst
+  print `; default address `
+  mov rax,[d_tcp]
+  call putst
+  print `\n`
+  print `  "link down" means no cable, or Wi-Fi the firmware has not joined.\n  A wired port is the surest way; on a Mac, Apple's Thunderbolt or USB Ethernet adapter.\n`
+.ask:                           ; or the user names a free address on the network
+  print `  Type an address for this machine as address/prefix gateway,\n  e.g. 192.168.1.155/24 192.168.1.1 (saved for next time), or just Enter: `
+  lea rdi,[netline]
+  mov ecx,63
+  xor edx,edx
+  call readline
+  test rax,rax
+  jz .fail
+  mov rbx,rax
+  lea rsi,[netline]
+  call parse_net
+  jnc .save
+  print `  could not read that\n`
+  jmp .ask
+.save:
+  lea rsi,[p_net]
+  lea rdi,[netline]
+  mov rcx,rbx
+  call fwrite
+.manual:
+  mov qword [ustatic],1         ; connections name the address and gateway themselves
+  mov rax,[hbuf]
+  mov r13,[rax]                 ; on the first card
+  xor ebx,ebx
+  jmp .upd
 .fail:
   stc
   jmp .out
+.upd:                           ; the firmware configured it itself
+  push rbx
+  print `\r  card `
+  pop rax
+  call putdec
+  print ` is online                                \n`
+  call flush
+  bs HandleProtocol,r13,@g_tcpsb,@tcpsb
+  test rax,rax
+  jnz .fail
+  mov dword [dnsip],0           ; no DHCP details to read: the public resolver it is
+  clc
+  jmp .out
 .up:
+  push rbx
+  print `\r  card `
+  pop rax
+  push rax
+  call putdec
+  print ` has address `
+  pop rbx
   xor ebx,ebx
 .ip:
   lea rsi,[ipinfo+104]
@@ -114,6 +278,435 @@ net_init:                       ; CF on failure
   pop r13
   pop r12
   pop rbx
+  ret
+
+net_default:                    ; r13 = a card the newer service cannot set up. CF until usable.
+  mov eax,[ntick]
+  xor edx,edx
+  mov ecx,10
+  div ecx
+  test edx,edx                  ; once a second
+  jnz .no
+  test eax,eax
+  jnz .check
+  bs HandleProtocol,r13,@g_ip4old,@ipold
+  mov [d_old],rax
+  test rax,rax                  ; the older DHCP switch, if the card has it
+  jnz .dh
+  cmp byte [nround],0
+  jne .takeover
+  proto Ip4OldStart,[ipold],[evd1],[evd2]
+  mov [d_oldst],rax             ; "already started" on a Mac: its own network code runs it
+  jmp .dh
+.takeover:                      ; a whole round and it gave no address: stop it, so our own
+  proto Ip4OldStop,[ipold]      ; DHCP can have the card
+  mov [d_oldstop],rax
+.dh:
+%ifndef NODHCP4
+  cmp qword [dhc],0             ; our own DHCP through the firmware's DHCP4, once
+  jne .check
+  bs HandleProtocol,r13,@g_dhcpsb,@dhsb
+  mov [d_dhsb],rax
+  test rax,rax
+  jnz .check
+  mov qword [dhch],0
+  proto CreateChild,[dhsb],@dhch
+  mov [d_dhcfg],rax
+  test rax,rax
+  jnz .check
+  bs HandleProtocol,[dhch],@g_dhcp,@dhc
+  mov [d_dhcfg],rax
+  test rax,rax
+  jnz .nodh
+  lea rdi,[dhcfgd]              ; all zero: the firmware's defaults
+  xor eax,eax
+  mov ecx,9
+  rep stosq
+  proto DhConfigure,[dhc],@dhcfgd
+  mov [d_dhcfg],rax
+  test rax,rax
+  jnz .nodh
+  proto DhStart,[dhc],[evd3]    ; runs in the background; its state is read below
+  mov [d_dhst],rax
+  jmp .check
+.nodh:
+  mov qword [dhc],0
+.check:
+  cmp qword [dhc],0
+  je .probe
+  proto DhMode,[dhc],@dhmode
+  test rax,rax
+  jnz .probe
+  mov eax,[dhmode]
+  mov [d_dhstate],rax
+  cmp eax,4                     ; Dhcp4Bound
+  jne .probe
+  mov eax,[dhmode+80]           ; ClientAddress
+  mov [mysta],eax
+  mov eax,[dhmode+124]          ; SubnetMask
+  mov [mymask],eax
+  mov eax,[dhmode+120]          ; RouterAddress
+  mov [mygw],eax
+  mov qword [ustatic],1         ; connections now name the address and the gateway themselves
+  clc
+  ret
+%else
+.check:
+%endif
+.probe:
+  cmp qword [d_old],0           ; the older service: has it an address already?
+  jne .tcp
+  mov qword [ipsz],1024
+  proto Ip4OldGet,[ipold],@ipsz,@ipinfo
+  mov [d_oldget],rax
+  test rax,rax
+  jnz .tcp
+  mov eax,[ipinfo]              ; StationAddress
+  test eax,eax
+  jz .tcp
+  mov [mysta],eax
+  mov eax,[ipinfo+4]            ; SubnetMask
+  mov [mymask],eax
+  mov dword [mygw],0
+  mov ecx,[ipinfo+8]            ; route table entries
+  mov rsi,[ipinfo+16]           ; RouteTable: subnet, mask, gateway
+  test rsi,rsi
+  jz .static
+.route:
+  test ecx,ecx
+  jz .static
+  cmp dword [rsi],0             ; the default route names the gateway
+  jne .rnext
+  mov eax,[rsi+8]
+  test eax,eax
+  jz .rnext
+  mov [mygw],eax
+  jmp .static
+.rnext:
+  add rsi,12
+  dec ecx
+  jmp .route
+.static:
+  mov qword [ustatic],1         ; connections name the address and gateway themselves
+  clc
+  ret
+.tcp:                           ; or the firmware sets the card up once a connection asks for it
+  bs HandleProtocol,r13,@g_tcpsb,@tcpsb
+  test rax,rax
+  jnz .no
+  mov qword [child],0
+  proto CreateChild,[tcpsb],@child
+  test rax,rax
+  jnz .no
+  bs HandleProtocol,[child],@g_tcp,@tcp
+  test rax,rax
+  jnz .drop
+  mov dword [tcfg+2+12],0x01010101
+  mov word [tcfg+2+16],443
+  mov ax,[lport]
+  inc ax
+  or ax,0xC000
+  mov [lport],ax
+  mov [tcfg+2+10],ax
+  mov byte [tcfg+1],64          ; TTL
+  mov byte [tcfg+2],1           ; our default address
+  mov byte [tcfg+2+18],1        ; active open
+  proto TcpConfigure,[tcp],@tcfg
+  mov [d_tcp],rax
+  test rax,rax
+  jnz .drop
+  proto TcpConfigure,[tcp],0
+.drop:
+  proto DestroyChild,[tcpsb],[child]
+  mov qword [child],0
+  cmp qword [d_tcp],0
+  jne .no
+  clc
+  ret
+.no:
+  stc
+  ret
+
+parse_net:                      ; rsi = "a.b.c.d[/n] [gateway]" -> mysta, mymask, mygw. CF if unreadable.
+  call skipsp
+  call parse_ip
+  jc .r
+  mov [mysta],eax
+  mov ecx,24                    ; prefix, if none is given
+  cmp byte [rsi],'/'
+  jne .mask
+  inc rsi
+  call parse_dec
+  jc .r
+  mov ecx,eax
+  cmp ecx,32
+  ja .bad
+.mask:
+  lea rdi,[maskbits]            ; prefix -> mask, a byte at a time
+  lea rdx,[mymask]
+  xor r8d,r8d
+.mb:
+  mov eax,ecx
+  cmp eax,8
+  jbe .mbs
+  mov eax,8
+.mbs:
+  movzx eax,byte [rdi+rax]
+  mov [rdx+r8],al
+  cmp ecx,8
+  jae .mbsub
+  xor ecx,ecx
+  jmp .mbn
+.mbsub:
+  sub ecx,8
+.mbn:
+  inc r8d
+  cmp r8d,4
+  jb .mb
+  call skipsp
+  cmp byte [rsi],' '
+  jbe .gwdef
+  call parse_ip
+  jc .r
+  mov [mygw],eax
+  clc
+  ret
+.gwdef:                         ; no gateway given: .1 of the subnet
+  mov eax,[mysta]
+  and eax,[mymask]
+  or eax,0x01000000
+  mov [mygw],eax
+  clc
+  ret
+.bad:
+  stc
+.r:
+  ret
+
+skipsp:                         ; rsi past spaces
+  cmp byte [rsi],' '
+  jne .r
+  inc rsi
+  jmp skipsp
+.r:
+  ret
+
+parse_dec:                      ; rsi -> eax (0..255), rsi past the digits. CF if none.
+  xor eax,eax
+  movzx edx,byte [rsi]
+  sub edx,'0'
+  cmp edx,9
+  ja .bad
+.d:
+  mov r9d,eax                   ; eax*10 + digit
+  shl eax,3
+  add eax,r9d
+  add eax,r9d
+  add eax,edx
+  cmp eax,255
+  ja .bad
+  inc rsi
+  movzx edx,byte [rsi]
+  sub edx,'0'
+  cmp edx,9
+  jbe .d
+  clc
+  ret
+.bad:
+  stc
+  ret
+
+parse_ip:                       ; rsi -> eax = a.b.c.d as it sits in memory. CF if not one.
+  lea rdi,[ipbytes]
+  xor ecx,ecx
+.o:
+  call parse_dec
+  jc .r
+  mov [rdi+rcx],al
+  inc ecx
+  cmp ecx,4
+  je .done
+  cmp byte [rsi],'.'
+  jne .bad
+  inc rsi
+  jmp .o
+.done:
+  mov eax,[rdi]
+  clc
+  ret
+.bad:
+  stc
+.r:
+  ret
+
+putst:                          ; rax = EFI status: - not tried, ok, E<n> error, W<n> warning
+  cmp rax,-1
+  je .none
+  test rax,rax
+  jz .ok
+  mov rdx,rax
+  shr rdx,63
+  push rax
+  mov eax,'W'
+  test edx,edx
+  jz .w
+  mov eax,'E'
+.w:
+  call outc
+  pop rax
+  and eax,0x7FFFFFFF
+  call putdec
+  ret
+.none:
+  mov eax,'-'
+  call outc
+  ret
+.ok:
+  print `ok`
+  ret
+
+net_cards:                      ; one line per card in [hbuf]: name, hardware address, link, address
+  push rbx
+  push r12
+  push r13
+  xor ebx,ebx
+.card:
+  cmp rbx,[nh]
+  jae .done
+  mov rax,[hbuf]
+  mov r12,[rax+rbx*8]
+  print `  card `
+  mov eax,ebx
+  call putdec
+  print `:`
+  bs HandleProtocol,r12,@g_ip4cfg,@ipcfg
+  test rax,rax
+  jnz .snp
+  mov qword [ipsz],1024
+  proto IpGetData,[ipcfg],0,@ipsz,@ipinfo
+  test rax,rax
+  jnz .snp
+  mov eax,' '
+  call outc
+  lea rsi,[ipinfo]              ; the firmware's name for it
+  call putw16
+.snp:
+  bs HandleProtocol,r12,@g_snp,@snp
+  test rax,rax
+  jnz .addr
+  mov rax,[snp]
+  mov r13,[rax+120]             ; Mode
+  mov eax,' '
+  call outc
+  lea rsi,[r13+552]             ; CurrentAddress
+  mov ecx,[r13+4]               ; HwAddressSize
+  call putmac
+  print ` link `
+  cmp byte [r13+651],0          ; MediaPresentSupported
+  je .unk
+  cmp byte [r13+652],0          ; MediaPresent
+  je .down
+  print `up`
+  jmp .addr
+.down:
+  print `down`
+  jmp .addr
+.unk:
+  print `unknown`
+.addr:
+  bs HandleProtocol,r12,@g_ip4cfg,@ipcfg
+  test rax,rax
+  jnz .nl
+  mov qword [ipsz],1024
+  proto IpGetData,[ipcfg],0,@ipsz,@ipinfo
+  test rax,rax
+  jnz .nl
+  cmp dword [ipinfo+104],0
+  je .nl
+  print ` address `
+  lea rsi,[ipinfo+104]
+  xor ecx,ecx
+.dot:
+  movzx eax,byte [rsi+rcx]
+  call putdec
+  inc ecx
+  cmp ecx,4
+  je .nl
+  mov eax,'.'
+  call outc
+  jmp .dot
+.nl:
+  mov eax,10
+  call outc
+  inc rbx
+  jmp .card
+.done:
+  call flush
+  pop r13
+  pop r12
+  pop rbx
+  ret
+
+putw16:                         ; rsi = CHAR16 text, at most 32
+  push rcx
+  push rsi
+  mov ecx,32
+.l:
+  movzx eax,word [rsi]
+  test eax,eax
+  jz .e
+  call outc
+  add rsi,2
+  dec ecx
+  jnz .l
+.e:
+  pop rsi
+  pop rcx
+  ret
+
+putmac:                         ; rsi = bytes, ecx = how many (6 if unknown)
+  push rcx
+  push rsi
+  test ecx,ecx
+  jz .six
+  cmp ecx,32
+  jbe .l
+.six:
+  mov ecx,6
+.l:
+  movzx eax,byte [rsi]
+  call puthexb
+  inc rsi
+  dec ecx
+  jz .e
+  mov eax,':'
+  call outc
+  jmp .l
+.e:
+  pop rsi
+  pop rcx
+  ret
+
+puthexb:                        ; al -> two hex digits
+  push rax
+  push rdx
+  movzx edx,al
+  mov eax,edx
+  shr eax,4
+  call .dig
+  mov eax,edx
+  and eax,15
+  call .dig
+  pop rdx
+  pop rax
+  ret
+.dig:
+  add eax,'0'
+  cmp eax,'9'
+  jbe .o
+  add eax,7
+.o:
+  call outc
   ret
 
 ; ---- TCP ----
@@ -152,6 +745,14 @@ tcp_open:                       ; eax = IPv4 address, ecx = port. CF on failure.
   mov [tcfg+2+10],ax
   mov byte [tcfg+1],64          ; TTL
   mov byte [tcfg+2],1           ; our default address
+  cmp qword [ustatic],0
+  je .dflt
+  mov byte [tcfg+2],0           ; or the one our own DHCP got
+  mov eax,[mysta]
+  mov [tcfg+2+1],eax
+  mov eax,[mymask]
+  mov [tcfg+2+5],eax
+.dflt:
   mov byte [tcfg+2+18],1        ; active open
   xor eax,eax
   mov [rxn],rax
@@ -167,6 +768,12 @@ tcp_open:                       ; eax = IPv4 address, ecx = port. CF on failure.
   proto TcpConfigure,[tcp],@tcfg
   test rax,rax
   jnz .bad
+  cmp qword [ustatic],0
+  je .conn
+  cmp dword [mygw],0
+  je .conn
+  proto TcpRoutes,[tcp],0,@zero4,@zero4,@mygw   ; default route through the DHCP gateway
+.conn:
   mov rax,[evc]
   mov [ctok],rax
   proto TcpConnect,[tcp],@ctok

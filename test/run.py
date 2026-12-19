@@ -227,6 +227,28 @@ pc.send('/drop'); pc.expect('letter'); pc.expect('\n> '); pc.send('/drop letter'
 pc.send('/apps'); pc.expect('nothing kept yet'); need(len(R) == n, 'no model needed'); pc.expect('\n> ')
 pc.ask('plain', 'echo: plain'); need(R[-1]['model'] == 'model-one' and not mock.errors, mock.errors); print('ok   model without adaptive thinking'); pc.off()
 print('ok   kept app runs after a reboot, without the model')
+pc = PC(img, '-rtc', 'base=2020-01-01'); out = pc.expect('model number: ', 120); pc.off()   # a firmware clock years behind
+need("clock says 20200101" in out and 'not valid yet' not in out, out); print('ok   a clock behind the build date: build date used, connected')
+NOSERVER = 'socket,id=n,listen=127.0.0.1:47999'    # a card with no network behind it: DHCP never answers
+os.environ['NETDEV'] = NOSERVER; simg = build('static', H)
+pc = PC(simg); out = pc.expect('or just Enter: ', 150)
+for want in ('card 0:', 'link ', 'waiting for an address (DHCP): 5 s', 'starting every network driver', 'no address from DHCP on any card', 'Ip4Config2 ok'):
+    need(want in out, f'{want!r} in the network report:{out}')
+print(out.strip()); print('ok   no DHCP: every card listed, progress shown, every driver tried, codes reported')
+pc.send('10.0.2.300'); pc.expect('could not read that'); pc.expect('or just Enter: ')
+pc.send('10.0.2.15/24 10.0.2.2'); pc.expect('card 0 is online'); pc.expect('API key: '); pc.off()
+saved = subprocess.run(['mtype', '-i', f'{simg}@@1M', '::/fumeos.net'], capture_output=True, text=True).stdout
+need(saved.strip() == '10.0.2.15/24 10.0.2.2', f'saved address: {saved!r}'); print('ok   typed address used and saved')
+pc = PC(simg); out = pc.expect('API key: ', 120); pc.off()
+need('using the address saved' in out and 'Type an address' not in out, out); print('ok   saved address used on the next boot, after a short DHCP try')
+del os.environ['NETDEV']
+pc = PC(simg); out = pc.expect('API key: ', 120); pc.send(mock.KEY); pc.expect('model number: '); pc.off()
+need('using the address saved' not in out, out); print('ok   on a network with DHCP the saved address stays unused')
+for name, flags, how in (('nocfg2', ' -DNOCFG2', 'its own DHCP'), ('nodhcp', ' -DNOCFG2 -DNODHCP4', 'the default address')):
+    pc = PC(build(name, H + flags))                  # as on Apple's firmware: no Ip4Config2
+    out = pc.expect('API key: ', 150); pc.send(mock.KEY); pc.expect('model number: '); pc.off()
+    need('card 0 is online' in out, f'card online without Ip4Config2:{out}')
+    print(f'ok   without Ip4Config2, online and talking to the API through {how}')
 
 # Any other key talks to OpenAI's Responses API: the same conversation on a fresh stick
 img = f'{T}/oai.img'; sh(f'rm -f {img}; python3 tools/mkusb.py {T}/mock.x64 {img} {T}/mock.a64'); srv.tripped = srv.dropped = 0

@@ -136,6 +136,7 @@
 %define ReadKeyStroke 8
 %define OutputString 8
 %define ClearScreen 48
+%define CCSetMode 8               ; console control: GetMode, SetMode, LockStdIn
 %define SetAttribute 40
 %define SetCursorPosition 56
 %define EnableCursor 64
@@ -143,6 +144,14 @@
 %define CreateChild 0
 %define DestroyChild 8
 %define TcpConfigure 8
+D_COUNT equ 12
+%define TcpRoutes 16
+%define DhMode 0                 ; DHCP4: GetModeData, Configure, Start
+%define DhConfigure 8
+%define DhStart 16
+%define Ip4OldStart 0
+%define Ip4OldStop 8
+%define Ip4OldGet 16            ; Ip4Config (old): Start, Stop, GetData
 %define TcpConnect 24
 %define TcpTransmit 40
 %define TcpReceive 48

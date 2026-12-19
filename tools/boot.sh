@@ -27,7 +27,7 @@ if [ "$ARCH" = arm ]; then     # the same stick on a 64-bit ARM machine: BOOTAA6
     -device virtio-gpu-pci -device qemu-xhci -device usb-kbd \
     -drive if=none,id=stick,format=raw,file="$img" \
     -device usb-storage,drive=stick,removable=on,bootindex=0 \
-    -netdev user,id=n -device virtio-net-pci,netdev=n -device virtio-rng-pci \
+    -netdev "${NETDEV:-user,id=n}" -device virtio-net-pci,netdev=n -device virtio-rng-pci \
     -serial stdio -monitor none "$@"
 fi
 exec qemu-system-x86_64 -machine q35,smm=on${sound:+,pcspk-audiodev=snd0} $sound -cpu max -m 512 -no-reboot $display -vga std \
@@ -36,5 +36,5 @@ exec qemu-system-x86_64 -machine q35,smm=on${sound:+,pcspk-audiodev=snd0} $sound
   -device qemu-xhci -device usb-kbd \
   -drive if=none,id=stick,format=raw,file="$img" \
   -device usb-storage,drive=stick,removable=on,bootindex=0 \
-  -netdev user,id=n -device "${NIC:-virtio-net-pci}",netdev=n \
+  -netdev "${NETDEV:-user,id=n}" -device "${NIC:-virtio-net-pci}",netdev=n \
   -serial stdio -monitor none "$@"
