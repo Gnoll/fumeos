@@ -627,6 +627,48 @@ chain:                          ; rsi,rcx = Certificate message body. CF with re
   call .two
   movzx eax,byte [etime+6]
   call .two
+  push rsi                      ; a clock behind the day fumeos was built is wrong for sure
+  lea rsi,[now]                 ; (a Mac's firmware clock can be far behind): use that day
+  lea rdi,[builtat]
+  mov ecx,14
+.ck:
+  movzx eax,byte [rsi]
+  movzx edx,byte [rdi]
+  cmp eax,edx
+  jb .behind
+  ja .clockok
+  inc rsi
+  inc rdi
+  dec ecx
+  jnz .ck
+  jmp .clockok
+.behind:
+  cmp qword [clockwarn],0
+  jne .usebuilt
+  mov qword [clockwarn],1
+  print `[this machine's clock says `
+  lea rsi,[now]
+  mov ecx,8
+.cw:
+  movzx eax,byte [rsi]
+  call outc
+  inc rsi
+  dec ecx
+  jnz .cw
+  print `, before fumeos was built; certificates are checked against the build date]\n`
+.usebuilt:
+  lea rsi,[builtat]
+  lea rdi,[now]
+  mov ecx,14
+.cp:
+  movzx eax,byte [rsi]
+  mov [rdi],al
+  inc rsi
+  inc rdi
+  dec ecx
+  jnz .cp
+.clockok:
+  pop rsi
 
   lea rdi,[leaf]
   call .one

@@ -225,6 +225,7 @@ sfx_hex: db '.hex',0,0,0,0
 p_apps: db '\apps',0
 p_docs: db '\docs',0
 p_key:  db '\fumeos.key',0
+p_net:  db '\fumeos.net',0         ; address/prefix gateway, typed in when DHCP fails
 
 key_load:
   mov qword [keylen],0

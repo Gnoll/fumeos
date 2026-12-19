@@ -81,6 +81,11 @@ start:
   mov rax,[rdx+64]
   mov [CONOUT],rax
   bs SetWatchdogTimer,0,0,0,0
+  bs LocateProtocol,@g_conctl,0,@ccp  ; Apple's firmware keeps the screen in graphics mode
+  test rax,rax                        ; and drops text until asked to show it
+  jnz .textok
+  proto CCSetMode,[ccp],0             ; EfiConsoleControlScreenText
+.textok:
   proto ClearScreen,[CONOUT]
   print `fumeos\n`
 
@@ -260,7 +265,22 @@ g_tcpsb:  guid 0x00720665,0x67EB,0x4A99,0xBAF7D3C33A1C7CC9
 g_tcp:    guid 0x65530BC7,0xA359,0x410F,0xB0105AADC7EC2B62
 g_ip4cfg: guid 0x5B446ED1,0xE30B,0x4FAA,0x871A3654ECA36080
 g_rng:    guid 0x3152BCA5,0xEADE,0x433D,0x862EC01CDC291F44
+g_snp:    guid 0xA19832B9,0xAC25,0x11D3,0x9A2D0090273FC14D
+g_ip4old: guid 0x3B95AA31,0x3793,0x434B,0x8667C8070892E05E  ; Ip4Config, before UEFI 2.5
+g_dhcpsb: guid 0x9D9A39D8,0xBD42,0x4A73,0xA4D58EE94BE11380
+g_dhcp:   guid 0x8A219718,0x4EF5,0x4761,0x91C8C0F04BDA9E56
+%defstr BUILD_DATE __?UTC_DATE_NUM?__
+%assign BT __?UTC_TIME_NUM?__
+%assign BT1 '0'+BT/100000
+%assign BT2 '0'+BT/10000-BT/100000*10
+%assign BT3 '0'+BT/1000-BT/10000*10
+%assign BT4 '0'+BT/100-BT/1000*10
+%assign BT5 '0'+BT/10-BT/100*10
+%assign BT6 '0'+BT-BT/10*10
+builtat:  db BUILD_DATE,BT1,BT2,BT3,BT4,BT5,BT6   ; certificates are never checked against an earlier time
+maskbits: db 0,0x80,0xC0,0xE0,0xF0,0xF8,0xFC,0xFE,0xFF
 g_gop:    guid 0x9042A9DE,0x23DC,0x4A38,0x96FB7ADED080516A
+g_conctl: guid 0xF42F7782,0x012E,0x4C12,0x995649F94304F721  ; Apple console control
 g_inex:   guid 0xDD9E7534,0x7762,0x4698,0x8C14F58517A625AA
 helptext:
   db 10,'Say what you want in plain words, such as: i would like to write a letter',10
@@ -361,6 +381,40 @@ txb: resb 16384+64
 head: resb HEAD_SIZE
 ; tls
 rngp: resq 1
+ccp: resq 1
+snp: resq 1
+ipold: resq 1
+evd1: resq 1
+evd2: resq 1
+evd3: resq 1
+dhsb: resq 1
+dhch: resq 1
+dhc: resq 1
+dhcfgd: resq 9
+dhmode: resb 160
+mysta: resq 1
+mymask: resq 1
+mygw: resq 1
+ustatic: resq 1
+zero4: resq 1
+d_cfg2: resq 1                    ; what each way onto the network answered, for the report
+d_cfg2get: resq 1
+d_cfg2set: resq 1
+d_old: resq 1
+d_oldst: resq 1
+d_dhsb: resq 1
+d_dhcfg: resq 1
+d_dhst: resq 1
+d_dhstate: resq 1
+d_tcp: resq 1
+d_oldget: resq 1
+d_oldstop: resq 1
+nsaved: resq 1
+clockwarn: resq 1
+ipbytes: resq 1
+netline: resb 64
+ntick: resq 1
+nround: resq 1
 rxrec: resq 1
 rxenc: resq 1
 rxk: resq 7
