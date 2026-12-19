@@ -359,6 +359,9 @@ evt: resq 1
 neterr: resq 1
 ntrans: resq 1                   ; 1 if the last failure may pass
 ntries: resq 1                   ; quiet retries of this request so far
+srv: resq 1                      ; the block being streamed is a server tool call
+paused: resq 1                   ; the last reply was paused: the next one continues it
+pauses: resq 1                   ; continuations in this turn
 tcfg: resq 4
 ctok: resq 2
 iotok: resq 3
@@ -429,7 +432,7 @@ inbuf: resb IN_SIZE
 mlist: resq 128                 ; the model objects offered, in RESP
 adapt: resq 1                    ; the chosen model takes adaptive thinking
 thk: resq 1                      ; thinking text is on screen
-ocalls: resq 1                   ; OpenAI: the reply calls tools
+ocalls: resq 1                   ; the reply calls tools that need results
 orefused: resq 1                 ; and it refused
 busy: resq 1
 busyt0: resq 1

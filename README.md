@@ -85,6 +85,11 @@ TLS is built in because stock OVMF firmware offers no ECDHE cipher suites, and t
 - fumeos never calls ExitBootServices: firmware still drives the network, USB and screen.
 - Wired network only. The key picks the API: one starting `sk-ant-` talks to Anthropic, any other to
   OpenAI (the Responses API, offering gpt-5 and later; gpt-6.3-astra comes first).
+- With an Anthropic key the model can search the web and read pages (Anthropic's `web_search` and `web_fetch`, run on
+  Anthropic's side), so it can look up specs instead of building from memory. fumeos shows each lookup
+  as `[searching the web: ...]` or `[reading ...]`. Searches cost $10 per 1,000 on top of tokens; at most
+  5 searches and 10 page reads per turn. If the key's organization has the web tools turned off,
+  fumeos says so once and carries on without them.
 - The key is stored unencrypted in `\fumeos.key` on the stick. You can also put it there by hand.
 - Model code runs with no approval step. The prompt tells the model not to touch disks or firmware
   unless asked; nothing enforces that. Use a machine you can afford to lose.

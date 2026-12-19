@@ -127,9 +127,17 @@ def screen(s):                                      # replay backspaces: what is
         else: rows[-1][c:c+1] = [ch]; c += 1
     return '\n'.join(''.join(r).rstrip() for r in rows)
 need('[' not in screen(out), screen(out)); print('ok   thoughts shown, timer counts and cleans up after itself')
+out = pc.ask('calllimit', 'echo: [Automatic note'); need('[output limit reached]' in out, out)
 n = len(R[-1]['messages'])
 pc.ask('refuse', 'declined'); pc.ask('deny', 'mock says no')
 pc.ask('after', 'echo: after'); need(len(R[-1]['messages']) == n + 2, 'failed turns dropped')
+n = len(R); out = pc.ask('lookup', 'The GUID is')
+need(len(R) == n + 2 and '[searching the web: UEFI GOP "GUID"]' in out, out)
+pc.ask('next', 'echo: next'); m = R[-1]['messages']
+need(all(not (a['role'] == b['role'] == 'assistant') for a, b in zip(m, m[1:])), 'one assistant message per turn')
+web = [x for x in m if x['role'] == 'assistant' and any(b['type'] == 'server_tool_use' for b in x['content'])][0]
+need([b['type'] for b in web['content']] == ['thinking', 'text', 'server_tool_use', 'web_search_tool_result', 'thinking', 'text'], web)
+print('ok   web search; the paused turn was continued in one message')
 n = len(R); out = pc.ask('drop', 'echo: drop')
 need(len(R) == n + 2 and 'connection failed' not in out, out); print('ok   a dropped connection is retried quietly')
 big = 'x' * 3000
@@ -181,6 +189,9 @@ for name, want in RING:
     pc.send(name); pc.expect('Goal done.'); pc.expect('\n> '); got = results()[-1]['content']
     need(want in got, f'{name}: {got}'); print(f'ok   {"fault caught" if ARM else "ring 3"}: {name}')
 pc.send('crashapp'); pc.expect('Goal done.'); pc.expect('\n> '); need(('undefined instruction' if ARM else 'vector=0x6') in results()[-1]['content'], results()[-1]); print('ok   app crash goes back to the model')
+mock.REFUSE_WEB = True; n = len(R); out = pc.ask('noweb', 'echo: noweb')
+need('carrying on without it' in out and len(R) == n + 2 and [t['name'] for t in R[-1]['tools']] == ['exec', 'part', 'app', 'kept'], out)
+mock.REFUSE_WEB = False; print('ok   a key without web tools carries on without them')
 pc.send('docs'); pc.expect('Goal done.'); pc.expect('\n> '); need(f'{R0}=0x1 ' in results()[-1]['content'] and 'letter.txt ' in results()[-1]['content'], results()[-1]); print('ok   document services')
 pc.off(); need(not mock.errors, mock.errors)
 
@@ -231,6 +242,7 @@ tool('badhex', 'expected two hex digits', error=True)
 pc.ask('both', 'Done.'); need(len(R[-1]['messages'][-1]['content']) == 2 and res(1)['is_error'], 'both')
 out = pc.ask('slow', 'worth the wait', 90)
 need('h"m' in out and re.search(r'\[thinking 1\ds', out) and 'c2ln' not in out and '[' not in screen(out), out); print('ok   OpenAI: tools, results, reasoning summaries')
+out = pc.ask('calllimit', 'echo: [Automatic note'); need('[output limit reached]' in out, out)
 n = len(R[-1]['messages'])
 pc.ask('refuse', 'declined'); pc.ask('deny', 'mock says no')
 pc.ask('after', 'echo: after'); need(len(R[-1]['messages']) == n + 2, 'failed turns dropped')
