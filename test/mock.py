@@ -87,6 +87,7 @@ def scenario_arm(goal):
         :no "missing.txt" 00 :evil "../fumeos.key" 00'''})]
 
 requests, errors, seen_keys = [], [], []
+REFUSE_WEB = False                                  # run.py: the key's organization has web tools off
 
 def check(cond, what):
     if not cond: errors.append(what)
@@ -123,9 +124,16 @@ class H(http.server.BaseHTTPRequestHandler):
         check(self.headers.get('anthropic-version') == '2026-10-21', 'version header')
         check(r['model'] in ('model-one', 'model-two') and r['stream'] is True, 'model/stream')
         check(r.get('thinking') == ({'type': 'adaptive', 'display': 'summarized'} if r['model'] == 'model-two' else None), 'thinking setting')
-        check([t['name'] for t in r['tools']] == ['exec', 'part', 'app', 'kept'] and 'UEFI' in r['system'], 'tools/system')
-        check(all(t['eager_input_streaming'] for t in r['tools']), 'eager')
+        names = [t['name'] for t in r['tools']]; client = ['exec', 'part', 'app', 'kept']
+        check(names in (client, client + ['web_search', 'web_fetch']) and 'UEFI' in r['system'], f'tools/system: {names}')
+        check(all(t['eager_input_streaming'] for t in r['tools'] if 'input_schema' in t), 'eager')
+        if REFUSE_WEB and 'web_search' in names: return self.fail(400, 'web_search is not enabled for this organization')
         last = r['messages'][-1]; block = last['content'][-1]
+        if last['role'] == 'assistant':                 # the continuation of a paused reply
+            srv = [b for b in last['content'] if b['type'] == 'server_tool_use']
+            check(srv and srv[0]['input'] == {'query': 'UEFI GOP "GUID"'}, f'server tool call kept: {srv}')
+            check(any(b['type'] == 'web_search_tool_result' and b['tool_use_id'] == srv[0]['id'] for b in last['content']), 'result kept')
+            return self.sse([('text', 'The GUID is 9042A9DE.')], 'end_turn')
         check(last['role'] == 'user', 'last role')
         for m in r['messages']:
             for b in m['content']:
@@ -146,6 +154,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.sse([('text', f'result was: {len(last["content"])} block(s). Done.')], 'end_turn')
         t = block['text']
         if t == 'deny': return self.fail(400, 'mock says no')
+        if t == 'lookup':                               # a web search the API pauses after
+            return self.sse([('text', 'Let me check.'), ('srv', ('web_search', {'query': 'UEFI GOP "GUID"'})),
+                             ('raw', {'type': 'web_search_tool_result', 'tool_use_id': f'srvtoolu_{len(requests)}_1',
+                                      'content': [{'type': 'web_search_result', 'url': 'https://uefi.org/specs', 'title': 'UEFI "Spec"',
+                                                   'encrypted_content': 'ZW5j/+==', 'page_age': None}]})], 'pause_turn')
         if t == 'drop' and not self.server.dropped:     # the line goes dead mid-reply, once
             self.server.dropped = 1; self.start(200, 'text/event-stream')
             self.chunk(b'event: message_start\ndata: {"type":"message_start","message":{"usage":{}}}\n\n')
@@ -175,6 +188,11 @@ class H(http.server.BaseHTTPRequestHandler):
         for n, (k, v) in enumerate(blocks):
             if k == 'text':
                 block({'type': 'text', 'text': ''}, [{'type': 'text_delta', 'text': v[j:j+5]} for j in range(0, len(v), 5)])
+            elif k == 'srv':                            # a web tool call: streamed like a tool call
+                inp = json.dumps(v[1])
+                block({'type': 'server_tool_use', 'id': f'srvtoolu_{len(requests)}_{n}', 'name': v[0], 'input': {}},
+                      [{'type': 'input_json_delta', 'partial_json': inp[j:j+7]} for j in range(0, len(inp), 7)])
+            elif k == 'raw': block(v, [])               # a result block arrives whole
             else:
                 if k == 'call': name, inp = v
                 else:

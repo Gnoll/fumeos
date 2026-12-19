@@ -189,6 +189,8 @@ chat_turn:                      ; user text in inbuf, rax = length
 .noapps:
   mov qword [tries],0
   mov qword [ntries],0
+  mov qword [paused],0
+  mov qword [pauses],0
   emit '{"type":"text","text":"'
   lea rsi,[inbuf]
   mov rcx,rbx
@@ -205,6 +207,8 @@ chat_turn:                      ; user text in inbuf, rax = length
   je .loop
   mov qword [tries],0
   mov qword [ntries],0
+  mov qword [paused],0
+  mov qword [pauses],0
   call run_tools
   jmp .loop
 .r:
@@ -215,6 +219,8 @@ chat_resume:                    ; carry on with the conversation as it stands
   push rbx
   mov qword [tries],0
   mov qword [ntries],0
+  mov qword [paused],0
+  mov qword [pauses],0
   jmp chat_turn.loop
 
 ; One request. Streams the reply into ABUF, then appends it to the history.
@@ -263,7 +269,14 @@ ask:
   cmp ecx,H200
   je .got
   cmp ecx,H400                  ; a malformed or oversized request would fail forever
-  je .undo
+  jne .not400
+  call web_refused              ; unless it is only the web tools this key may not use
+  mov eax,0                     ; the report below wants rax=0 for an HTTP error; flags kept
+  jc .undo
+  print `[web search is off for this API key; carrying on without it]\n`
+  mov eax,2
+  ret
+.not400:
   cmp ecx,H413
   je .undo
   cmp ecx,429                   ; busy or broken for the moment: wait, then try again
@@ -334,13 +347,34 @@ ask:
   je .zero                      ; nothing said
   mov word [rdi],']'
   mov rax,[rend]
+  cmp qword [paused],0
+  je .newmsg
+  sub rax,2                     ; reopen the paused reply: drop its "]}" and carry on inside it
+  mov [wp],rax
+  emit ','
+  mov rsi,[ABUF]
+  inc rsi
+  call wstr
+  jmp .endmsg
+.newmsg:
   mov [wp],rax
   emit ',{"role":"assistant","content":'
   mov rsi,[ABUF]
   call wstr
+.endmsg:
   emit '}'
   mov rax,[wp]
   mov [rend],rax
+  mov qword [paused],0
+  cmp qword [stop],5
+  jne .done
+  cmp qword [pauses],8          ; a turn that keeps pausing: stop asking
+  jae .zero
+  inc qword [pauses]
+  mov qword [paused],1
+  mov eax,2
+  ret
+.done:
   xor eax,eax
   cmp qword [stop],1
   sete al
@@ -473,7 +507,9 @@ event:                          ; rsi = one event's JSON
   je .s_think
   isstr 'tool_use'
   je .s_tool
-  mov qword [kind],4            ; unknown: keep verbatim
+  isstr 'server_tool_use'       ; web search or fetch: the API runs it; we keep the call
+  je .s_srv
+  mov qword [kind],4            ; unknown (their results too): keep verbatim
   mov rsi,rbx
   call wraw
   jmp .r
@@ -487,10 +523,16 @@ event:                          ; rsi = one event's JSON
   mov qword [phase],1
   emit '{"type":"thinking","thinking":"'
   jmp .s_mark
+.s_srv:
+  mov qword [srv],1
+  emit '{"type":"server_tool_use","id":'
+  jmp .s_call
 .s_tool:
+  mov qword [srv],0
+  emit '{"type":"tool_use","id":'
+.s_call:
   mov qword [kind],3
   mov qword [phase],2
-  emit '{"type":"tool_use","id":'
   mov rsi,rbx
   key 'id'
   call wraw
@@ -499,6 +541,8 @@ event:                          ; rsi = one event's JSON
   key 'name'
   call wraw
   emit ',"input":'
+  cmp qword [srv],0
+  jne .s_mark
   print `\n[writing machine code]\n`
   xor eax,eax
   lea rdi,[pgstr]
@@ -562,6 +606,8 @@ event:                          ; rsi = one event's JSON
   push qword [wp]
   call wdecoded
   pop rsi
+  cmp qword [srv],0
+  jne .r
   call progress
   jmp .r
 
@@ -587,7 +633,28 @@ event:                          ; rsi = one event's JSON
   emit '{}'
 .p_close:
   emit '}'
+  cmp qword [srv],0
+  jne .p_web
   call progress_end
+  jmp .r
+.p_web:                         ; say what is being looked up
+  mov rsi,[pay]
+  key 'query'
+  jc .p_url
+  push rsi
+  print `\n[searching the web: `
+  pop rsi
+  jmp .p_what
+.p_url:
+  mov rsi,[pay]
+  key 'url'
+  jc .r
+  push rsi
+  print `\n[reading `
+  pop rsi
+.p_what:
+  call putj
+  print `]\n`
   jmp .r
 .p_text:
   cmp rax,[pay]
@@ -627,10 +694,54 @@ event:                          ; rsi = one event's JSON
   inc ebx
   isstr 'refusal'
   je .m_set
+  inc ebx                       ; 5: the API paused its own tool loop; send the reply back as it is
+  isstr 'pause_turn'
+  je .m_set
   mov ebx,2
 .m_set:
   mov [stop],rbx
   jmp .r
+
+web_refused:                    ; after a 400: was it the web tools? Then blank them out of the
+  mov rsi,[RESP]                ; request (JSON allows the spaces) and CF clear. CF set: no
+  key 'error'
+  jc .no
+  key 'message'
+  jc .no
+.find:                          ; does the message mention web_search or web_fetch?
+  inc rsi
+  mov al,[rsi]
+  cmp al,'"'
+  je .no
+  test al,al
+  jz .no
+  cmp dword [rsi],'web_'
+  jne .find
+  mov rsi,[REQ]                 ; the web tools are the last ones in the list
+  mov rcx,[hbase]
+.tool:
+  cmp rsi,rcx
+  jae .no
+  cmp dword [rsi],',{"t'
+  jne .next
+  cmp dword [rsi+10],'web_'
+  je .blank
+.next:
+  inc rsi
+  jmp .tool
+.blank:
+  cmp word [rsi],'],'           ; up to the end of the tools array
+  je .yes
+  mov byte [rsi],' '
+  inc rsi
+  cmp rsi,rcx
+  jb .blank
+.no:
+  stc
+  ret
+.yes:
+  clc
+  ret
 
 think_end:                      ; back to normal text if thoughts were showing
   cmp qword [thk],0
